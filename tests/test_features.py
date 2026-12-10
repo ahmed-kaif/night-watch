@@ -47,11 +47,15 @@ def transfer(seq, minute, amount=1000, acct="A-1", cp="X-1",
     return e
 
 
-def cashout(seq, minute, amount=500, acct="A-1", agent="AG-1", cid="C-1"):
-    return {
+def cashout(seq, minute, amount=500, acct="A-1", agent="AG-1", cid="C-1",
+            memo=None):
+    e = {
         "seq": seq, "ts": ts(minute), "type": "MFS_CASHOUT", "customer": cust(cid),
         "account_id": acct, "amount": amount, "agent_id": agent, "geo": "Dhaka",
     }
+    if memo is not None:
+        e["memo"] = memo
+    return e
 
 
 def card(seq, minute, amount=300, card_id="K-1", cid="C-1"):
@@ -269,6 +273,49 @@ def test_mins_since_sim_swap():
     now = transfer(9, 30)
     hist = [{"seq": 4, "ts": ts(15), "type": "SIM_SWAP", "customer": cust()}]
     assert feat("f.mins_since_sim_swap", now, hist) == 15
+
+
+def test_empty_string_memo_is_present_not_missing():
+    # "" is a present value. The latest kind must test for None, never
+    # falsiness, so an empty memo is returned as "" and not as missing.
+    now = transfer(9, 30)
+    hist = [transfer(6, 24, memo="")]
+    assert feat("f.last_memo", now, hist) == ""
+    assert feat("f.last_out_memo", now, hist) == ""
+
+
+def test_absent_memo_is_missing():
+    # The latest event has no memo key at all: missing, not "".
+    now = transfer(9, 30)
+    hist = [transfer(6, 24)]
+    assert feat("f.last_memo", now, hist) is None
+
+
+def test_null_memo_is_missing():
+    now = transfer(9, 30)
+    hist = [{"seq": 6, "ts": ts(24), "type": "TRANSFER", "customer": cust(),
+             "account_id": "A-1", "amount": 100, "rail": "NPSB",
+             "counterparty": {"account_id": "X-1", "bank": "EBL",
+                              "name": "P", "first_seen": None},
+             "memo": None}]
+    assert feat("f.last_memo", now, hist) is None
+
+
+def test_latest_memo_never_falls_back_to_an_older_memo():
+    # The latest event is picked first, then its memo is read. A memo-less
+    # latest event gives missing, never the older memo.
+    now = transfer(9, 30)
+    hist = [transfer(5, 22, memo="older"), transfer(6, 24)]
+    assert feat("f.last_memo", now, hist) is None
+
+
+def test_last_memo_is_transfers_only_and_last_out_memo_includes_cashouts():
+    now = transfer(9, 30)
+    hist = [cashout(6, 24, memo="from a cash-out")]
+    # f.last_memo counts TRANSFER only.
+    assert feat("f.last_memo", now, hist) is None
+    # f.last_out_memo counts TRANSFER and MFS_CASHOUT.
+    assert feat("f.last_out_memo", now, hist) == "from a cash-out"
 
 
 def test_mins_since_device_change_and_new_device():

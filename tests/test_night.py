@@ -684,6 +684,155 @@ async def test_features_see_earlier_events_only(stub):
     assert [e["seq"] for e in ctx.history] == [1, 2]
 
 
+
+@pytest.mark.asyncio
+async def test_p2_passes_the_evaluator_reasons_through_untouched(stub):
+    # The multi-match policy lives entirely in P3's evaluator. P2 copies the
+    # reason codes verbatim: it never dedupes them and never drops NONE.
+    compiler, evaluator = stub
+    evaluator.rules = [
+        make_ctx(decision="HOLD", reason="ACCOUNT_TAKEOVER",
+                 cond={"fact": "event.amount", "op": "gte", "value": 1}),
+        make_ctx(decision="HOLD", reason="ACCOUNT_TAKEOVER",
+                 cond={"fact": "event.amount", "op": "gte", "value": 1}),
+    ]
+    evaluator.rules[1]["id"] = "R-2"
+    n, _ = await create_night(start_event())
+    _, body = await n.process(transfer(2, 15000))
+    # Both reasons are kept, in evaluation order, duplicates and all.
+    assert body["reason_codes"] == ["ACCOUNT_TAKEOVER", "ACCOUNT_TAKEOVER"]
+    assert body["matched_rules"] == ["R-1", "R-2"]
+
+
+# --------------------------------------------------------------------------
+# The 422 paths still take their seq's turn
+# --------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_failed_rules_update_still_takes_its_turn(stub):
+    compiler, evaluator = stub
+    n, _ = await create_night(start_event())
+    compiler.fail = True
+    status, body = await n.process({
+        "session_id": "S-1", "seq": 2,
+        "received_at": "2026-12-10T23:00:00+06:00",
+        "ts": "2026-12-10T23:00:00+06:00", "type": "RULES_UPDATE",
+        "rules": {"version": "R-2",
+                  "default": {"decision": "DECLINE", "reason": "NONE"},
+                  "rules": []},
+    })
+    assert status == 422
+    # The seq still took its turn: it is in the history and in by_seq.
+    assert 2 in n.by_seq
+    assert [e["seq"] for e in n.history] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rules_update_does_not_touch_the_default(stub):
+    compiler, evaluator = stub
+    n, _ = await create_night(start_event())
+    before_ruleset, before_default = n.ruleset, dict(n.default)
+    compiler.fail = True
+    await n.process({
+        "session_id": "S-1", "seq": 2,
+        "received_at": "2026-12-10T23:00:00+06:00",
+        "ts": "2026-12-10T23:00:00+06:00", "type": "RULES_UPDATE",
+        "rules": {"version": "R-2",
+                  "default": {"decision": "DECLINE", "reason": "NONE"},
+                  "rules": []},
+    })
+    assert n.ruleset == before_ruleset
+    assert n.default == before_default
+
+
+@pytest.mark.asyncio
+async def test_create_night_records_the_start_in_by_seq(stub):
+    n, _ = await create_night(start_event())
+    assert 1 in n.by_seq
+    assert n.by_seq[1]["type"] == "SESSION_START"
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_on_a_failed_rules_update_does_nothing(stub):
+    compiler, evaluator = stub
+    n, _ = await create_night(start_event())
+    compiler.fail = True
+    await n.process({
+        "session_id": "S-1", "seq": 2,
+        "received_at": "2026-12-10T23:00:00+06:00",
+        "ts": "2026-12-10T23:00:00+06:00", "type": "RULES_UPDATE",
+        "rules": {"version": "R-2",
+                  "default": {"decision": "DECLINE", "reason": "NONE"},
+                  "rules": []},
+    })
+    await n.process(verdict(3, 2, "FRAUD"))
+    assert n.accounts["A-1"].available == 100000
+    assert n.confirmed_fraud == set()
+
+
+# --------------------------------------------------------------------------
+# facts on the responses that never reached the rule engine
+# --------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_money_in_carries_facts_balance_after_and_explanation(stub):
+    n, _ = await create_night(start_event())
+    _, body = await n.process(salary(2, 5000))
+    assert body["facts"] == {}
+    assert body["balance_after"] == 105000
+    assert isinstance(body["explanation"], str) and body["explanation"]
+
+
+@pytest.mark.asyncio
+async def test_frozen_and_insufficient_funds_carry_facts_and_explanation(stub):
+    n, _ = await create_night(start_event())
+    n.accounts["A-1"].frozen = True
+    _, body = await n.process(transfer(2, 15000))
+    assert body["facts"] == {}
+    assert body["balance_after"] == 100000
+    assert isinstance(body["explanation"], str) and body["explanation"]
+
+
+@pytest.mark.asyncio
+async def test_a_ruleset_that_reads_no_facts_sends_empty_facts(stub):
+    compiler, evaluator = stub
+    # No enabled rule reads a fact, so the facts object is empty.
+    n, _ = await create_night(start_event())
+    _, body = await n.process(transfer(2, 15000))
+    assert body["facts"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_hold_converted_to_approve_keeps_its_facts(stub):
+    # A HOLD converted to APPROVE at step 5 did reach the rule engine, so it
+    # must carry full facts.
+    compiler, evaluator = stub
+    evaluator.rules = [make_ctx(decision="HOLD", reason="ACCOUNT_TAKEOVER",
+                                cond={"fact": "f.out_count_10m", "op": "gte",
+                                      "value": 0})]
+    n, _ = await create_night(start_event(capacity=0))
+    _, body = await n.process(transfer(2, 15000))
+    assert body["decision"] == "APPROVE"
+    assert body["reason_codes"] == ["HOLD_CAPACITY_EXCEEDED"]
+    assert body["facts"] == {"f.out_count_10m": 0}
+
+
+@pytest.mark.asyncio
+async def test_freeze_requested_is_independent_of_the_decision(stub):
+    # freeze_requested stays "any matched DECLINE rule with freeze: true",
+    # so step 6 works under every multi-match policy.
+    compiler, evaluator = stub
+    evaluator.rules = [make_ctx(decision="HOLD", reason="ACCOUNT_TAKEOVER",
+                                freeze=True,
+                                cond={"fact": "event.amount", "op": "gte",
+                                      "value": 10000})]
+    n, _ = await create_night(start_event())
+    _, body = await n.process(transfer(2, 15000))
+    # The decision is HOLD, so no freeze happens even though a rule asked.
+    assert body["decision"] == "HOLD"
+    assert body["actions"] == []
+    assert n.accounts["A-1"].frozen is False
+
 # --------------------------------------------------------------------------
 # Edge cases around the verdict and the ruleset
 # --------------------------------------------------------------------------
