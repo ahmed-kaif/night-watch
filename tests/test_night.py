@@ -11,7 +11,7 @@ import asyncio
 import pytest
 
 from app import night as night_mod
-from app.night import Night, create_night
+from app.night import create_night
 
 
 def run(coro):
