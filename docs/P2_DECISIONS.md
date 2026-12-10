@@ -134,7 +134,9 @@ See §1 for the policy itself and the `freeze_requested` guarantee.
 ## Still open, outside P2
 
 - The organiser clarification on §1, if a channel exists before the deadline.
-- P3's `facts.py` implements only `counterparty.is_new` of the eight
-  built-in facts; the other seven return `None`. Night 0 does not expose
-  this, but hidden nights that read them would lose fact checks.
-- P1's `main.py` is still the scaffold stub: `/decide` does not exist yet.
+
+Closed since this file was written:
+
+- P3's `facts.py` now implements all eight built-in facts, not just
+  `counterparty.is_new` (PR #6, `p3/04-facts`).
+- P1's `main.py` now serves `/decide` (PR #8, `kaif/edge`).

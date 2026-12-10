@@ -16,30 +16,8 @@ The rules of the table (Rule Language section 1.6):
 * Anything the table does not define counts as missing. Never invent it.
 """
 
+from .jsontypes import is_int, json_type
 from .timeutil import ts_sec
-
-try:  # app/jsontypes.py is owned by P1; fall back so this module stands alone.
-    from .jsontypes import is_int, json_type
-except ImportError:  # pragma: no cover - only until P1 lands jsontypes.py
-
-    def json_type(x):
-        if x is None:
-            return "null"
-        if type(x) is bool:
-            return "boolean"
-        if type(x) in (int, float):
-            return "number"
-        if type(x) is str:
-            return "string"
-        if type(x) is list:
-            return "array"
-        if type(x) is dict:
-            return "object"
-        return "other"
-
-    def is_int(x):
-        return type(x) is int
-
 
 # The four money-out event types. "Outgoing payments" in the desk's words.
 OUT = ("TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY")
