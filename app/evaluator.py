@@ -1,9 +1,13 @@
 # Evaluator: run a compiled ruleset against one money-out event (SPEC section 7).
+import logging
+import os
 import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from app.facts import collect_facts, get_fact
+
+log = logging.getLogger(__name__)
 
 SEVERITY = {"APPROVE": 0, "HOLD": 1, "DECLINE": 2}
 
@@ -84,6 +88,22 @@ def _nfc_lower(s: str) -> str:
     return unicodedata.normalize("NFC", s).lower()
 
 
+def _combine_decisions(decisions: list[str]) -> str:
+    """Multi-match policy (SPEC open question 1), chosen by MULTI_POLICY (PLAN 5.3).
+
+    severe (default, also for an unknown value): DECLINE > HOLD > APPROVE.
+    first / last: the decision of the first / last matched rule in evaluation order.
+    """
+    policy = os.environ.get("MULTI_POLICY", "severe")
+    if policy == "first":
+        return decisions[0]
+    if policy == "last":
+        return decisions[-1]
+    if policy != "severe":
+        log.warning("unknown MULTI_POLICY %r: using severe", policy)
+    return max(decisions, key=SEVERITY.__getitem__)
+
+
 def evaluate_ruleset(ruleset: dict, ctx: Ctx) -> dict:
     matched = []
     for rule in ruleset["rules"]:  # already sorted by (priority, id)
@@ -95,8 +115,7 @@ def evaluate_ruleset(ruleset: dict, ctx: Ctx) -> dict:
                 break
 
     if matched:
-        # Multi-match policy (SPEC open question 1): most severe decision wins.
-        decision = max((r["then"]["decision"] for r in matched), key=SEVERITY.__getitem__)
+        decision = _combine_decisions([r["then"]["decision"] for r in matched])
         reasons = []
         for r in matched:
             reason = r["then"]["reason"]
