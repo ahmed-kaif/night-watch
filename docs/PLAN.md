@@ -531,3 +531,49 @@ freeze_requested = any(r["then"]["decision"] == "DECLINE" and r["then"].get("fre
 
 ## 7. Submission (P1, by 21:45)
 Base URL, GitHub repo (public), explanation video link. Then **no more pushes or redeploys** until 12 Dec 22:00. Keep the host's billing / credit alive for 48 h.
+
+---
+
+## 8. P1 status (edge is done)
+
+Built and committed on branch `kaif/edge`:
+
+| File | What it does |
+|---|---|
+| `app/main.py` | `/health`, `/decide` (raw body parse), error responses, request logging |
+| `app/validate.py` | `validate_shape(evt) -> Result | None`, all 400 codes except the session ones |
+| `app/sequencer.py` | per-session ordering, gap timeout, duplicates, stale seq, stored replies |
+| `app/canon.py` | `canon(evt)` — canonical JSON, `received_at` excluded |
+| `app/jsontypes.py` | `json_type`, `is_int`, `is_str`, `is_bool` (shared, read-only for others) |
+| `scripts/replay.py` | replays a night file against a base URL |
+| `docs/DEPLOY.md` | deploy checklist |
+
+`app/night.py` currently holds a **P1 stub** of P2's interface so the edge can be
+tested alone. P2 replaces the bodies; the signatures must not change:
+
+```python
+async def create_night(start_evt: dict) -> tuple[Night, Result]   # ACK or 422
+class Night:
+    accounts: dict[str, Account]        # Account: customer_id, available, frozen
+    async def process(self, evt: dict) -> Result
+```
+
+What the edge guarantees to P2/P3:
+
+- `night.process(evt)` is called **strictly one event at a time per session, in
+  seq order**. The event is already validated and already checked against
+  `night.accounts`.
+- A 400 never reaches `process`; it changes no state and does not take its
+  seq's turn.
+- A 422 **does** take its seq's turn: `process` returns it, the edge stores it,
+  and a duplicate of that seq gets the same 422 back.
+- `Night` may have `await`s in `process` (e.g. compiling a ruleset). The edge
+  holds the session's turn while that happens; no other event of that session
+  is processed in the meantime.
+- The edge never mutates the event dict. `process` **may** add its own keys
+  (a cached timestamp, for example): the edge computes `canon()` from a
+  snapshot taken before the event is handed over, so duplicate detection is
+  unaffected by what the pipeline does to the event.
+
+`MULTI_POLICY` (P3) is read from the environment; default `severe`.
+
