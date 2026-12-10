@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+import pytest
+
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 
 if ENV_FILE.exists():
@@ -11,3 +13,13 @@ if ENV_FILE.exists():
         key, value = key.strip(), value.strip()
         if sep and key and not key.startswith("#") and value:
             os.environ.setdefault(key, value)
+
+
+
+@pytest.fixture(autouse=True)
+def empty_compile_cache():
+    """Each test starts with a cold rule compile cache: tests reuse rule texts with different fake LLMs."""
+    from app import compiler
+    compiler.clear_cache()
+    yield
+    compiler.clear_cache()
