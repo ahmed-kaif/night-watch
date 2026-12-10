@@ -67,7 +67,6 @@ def test_llm_reply_without_freeze_gets_freeze_false():
 @pytest.mark.parametrize("reply", [
     "not json",
     "[]",
-    '{"when": {"all": []}, "then": {"decision": "BLOCK", "reason": "NONE"}, "stop": true}',
     '{"when": {}, "then": {"decision": "HOLD", "reason": "NONE"}, "stop": true}',
     '{"when": {"op": "eq", "value": 1}, "then": {"decision": "HOLD", "reason": "NONE"}, "stop": true}',
     '{"when": {"any": [{"fact": "event.amount", "op": "over", "value": 1}]}, "then": {"decision": "HOLD", "reason": "NONE"}, "stop": true}',
@@ -115,3 +114,178 @@ def test_compile_does_not_block_the_event_loop():
 def test_live_llm_compiles_night0_to_published_json():
     assert asyncio.run(compile_ruleset(R1)) == R1_COMPILED
     assert asyncio.run(compile_ruleset(R2)) == R2_COMPILED
+
+
+# ---- Ticket 05: output validation and the 422 path ----
+
+ALWAYS_TRUE = {"all": []}
+APPROVE_TEXT = "If it matches, approve it with no fraud reason and keep checking the rest."
+
+
+def ruleset_of(*rules: tuple[str, bool]) -> dict:
+    """A ruleset of (text, enabled) rules with ids A, B, ... in that order."""
+    return {
+        "version": "T",
+        "default": {"decision": "APPROVE", "reason": "NONE"},
+        "rules": [{"id": chr(65 + i), "priority": i + 1, "enabled": enabled, "text": text}
+                  for i, (text, enabled) in enumerate(rules)],
+    }
+
+
+def compile_one(text: str, reply) -> dict | None:
+    """Compile a one-rule ruleset whose LLM reply is `reply` (dict -> JSON); return its rule or None."""
+    raw = reply if type(reply) is str else json.dumps(reply)
+    out = asyncio.run(compile_ruleset(ruleset_of((text, True)), llm=fake_llm({text: raw})))
+    return None if out is None else out["rules"][0]
+
+
+def reply_with(when=ALWAYS_TRUE, decision="APPROVE", reason="NONE", freeze=False, stop=False) -> dict:
+    return {"when": when, "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
+
+
+@pytest.mark.parametrize("text, then, stop", [
+    ("If the amount is 5 or more, approve it with no fraud reason and keep checking the rest.",
+     {"decision": "APPROVE", "reason": "NONE", "freeze": False}, False),
+    ("If the amount is 5 or more, hold it for the analysts as mule activity, and don't check any further rules.",
+     {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}, True),
+    ("Decline it as a social engineering scam and freeze the account when the amount is 5 or more. "
+     "Once that matches, don't check any further rules.",
+     {"decision": "DECLINE", "reason": "SOCIAL_ENGINEERING_SCAM", "freeze": True}, True),
+    ("Hold it as card testing and keep checking the rest, if the amount is 5 or more.",
+     {"decision": "HOLD", "reason": "CARD_TESTING", "freeze": False}, False),
+    ("If the amount is 5 or more then decline it as a dormant reactivation, and keep checking the rest.",
+     {"decision": "DECLINE", "reason": "DORMANT_REACTIVATION", "freeze": False}, False),
+    ("If the amount is 5 or more, decline it as an account takeover, freeze the account, and don’t check any further rules.",
+     {"decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER", "freeze": True}, True),
+])
+def test_outcome_read_from_text_wins_over_llm(text, then, stop):
+    wrong = reply_with(decision="HOLD", reason="CARD_TESTING", freeze=False, stop=not stop)
+    if then["decision"] == "HOLD":
+        wrong["then"] = {"decision": "APPROVE", "reason": "NONE", "freeze": False}
+
+    rule = compile_one(text, wrong)
+
+    assert rule["then"] == then
+    assert rule["stop"] is stop
+
+
+def test_freeze_forced_off_unless_decline():
+    text = "If the amount is 5 or more, hold it as mule activity and freeze the account, and keep checking the rest."
+
+    rule = compile_one(text, reply_with(decision="HOLD", reason="MULE_ACTIVITY", freeze=True))
+
+    assert rule["then"] == {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}
+
+
+def test_outcome_words_inside_quoted_values_are_ignored():
+    text = ('If the memo contains any of these, ignoring case: "decline", "freeze the account", "mule activity", '
+            'then approve it with no fraud reason and keep checking the rest.')
+
+    rule = compile_one(text, reply_with(decision="APPROVE", reason="NONE"))
+
+    assert rule["then"] == {"decision": "APPROVE", "reason": "NONE", "freeze": False}
+    assert rule["stop"] is False
+
+
+def test_llm_outcome_used_when_text_has_no_outcome_words():
+    rule = compile_one("If the amount is 5 or more.", reply_with(decision="HOLD", reason="MULE_ACTIVITY", stop=True))
+
+    assert rule["then"] == {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}
+    assert rule["stop"] is True
+
+
+def test_disagreement_between_reader_and_llm_is_logged(caplog):
+    text = "If the amount is 5 or more, hold it as mule activity, and keep checking the rest."
+
+    with caplog.at_level("WARNING", logger="compiler"):
+        compile_one(text, reply_with(decision="DECLINE", reason="MULE_ACTIVITY"))
+
+    assert any("disagree" in r.getMessage() for r in caplog.records)
+
+
+def nest(depth: int) -> dict:
+    """A condition with `depth` groups around one leaf."""
+    cond = {"fact": "event.amount", "op": "gte", "value": 1}
+    for _ in range(depth):
+        cond = {"all": [cond]}
+    return cond
+
+
+@pytest.mark.parametrize("when", [
+    {"fact": "event.amount", "op": "gte", "value": 1.5},
+    {"fact": "event.amount", "op": "gt", "value": "7000"},
+    {"fact": "event.amount", "op": "lt", "value": True},
+    {"fact": "event.amount", "op": "lte", "value": None},
+    {"fact": "event.rail", "op": "in", "value": "RTGS"},
+    {"fact": "event.rail", "op": "not_in", "value": 1},
+    {"fact": "event.memo", "op": "contains_any", "value": "gift"},
+    {"fact": "event.amount", "op": "between", "value": [1, 2]},
+    {"fact": "event.amount", "op": "gte"},
+    {"any": [{"fact": "event.amount", "op": "gte", "value": 1}, {"fact": "event.amount", "op": "gte", "value": 1.0}]},
+    nest(7),
+])
+def test_invalid_condition_fails_the_ruleset(when):
+    assert compile_one(APPROVE_TEXT, reply_with(when=when)) is None
+
+
+@pytest.mark.parametrize("when", [
+    nest(6),
+    {"fact": "event.amount", "op": "gte", "value": -12345678901234},
+    {"fact": "event.rail", "op": "in", "value": []},
+    {"fact": "event.memo", "op": "contains_any", "value": ["", "gift"]},
+    {"fact": "event.memo", "op": "is_missing", "value": None},
+    {"fact": "event.memo", "op": "eq", "value": "7000"},
+    {"not": {"any": []}},
+])
+def test_valid_condition_compiles(when):
+    assert compile_one(APPROVE_TEXT, reply_with(when=when))["when"] == when
+
+
+@pytest.mark.parametrize("then", [
+    {"decision": "BLOCK", "reason": "NONE"},
+    {"decision": "HOLD", "reason": "FRAUD"},
+])
+def test_bad_enum_from_llm_fails_when_text_has_no_outcome(then):
+    assert compile_one("If the amount is 5 or more.", {"when": ALWAYS_TRUE, "then": then, "stop": False}) is None
+
+
+def test_one_bad_rule_fails_the_whole_ruleset():
+    good = APPROVE_TEXT
+    bad = "If it does not match, hold it as mule activity and keep checking the rest."
+    ruleset = ruleset_of((good, True), (bad, False))
+    llm = fake_llm({good: json.dumps(reply_with()), bad: json.dumps(reply_with(when=nest(7)))})
+
+    assert asyncio.run(compile_ruleset(ruleset, llm=llm)) is None
+
+
+def test_hold_as_a_condition_verb_is_not_read_as_the_decision():
+    text = ("If all of these hold: the amount is 5 or more and the rail is RTGS, "
+            "then decline it as card testing, freezing the account, and don't check any further rules.")
+
+    rule = compile_one(text, reply_with(decision="HOLD", reason="CARD_TESTING"))
+
+    assert rule["then"] == {"decision": "DECLINE", "reason": "CARD_TESTING", "freeze": True}
+    assert rule["stop"] is True
+
+
+def test_mixed_quote_marks_are_still_stripped():
+    text = ("If the memo contains any of these, ignoring case: \u201cdecline it\", "
+            "then approve it with no fraud reason and keep checking the rest.")
+
+    rule = compile_one(text, reply_with())
+
+    assert rule["then"]["decision"] == "APPROVE"
+
+
+@pytest.mark.parametrize("llm_then, llm_stop", [
+    ({"decision": "HOLD", "reason": "NONE", "freeze": False}, True),
+    ({"decision": "HOLD", "reason": "CARD_TESTING", "freeze": False}, False),
+    ({"decision": "HOLD", "reason": "NONE", "freeze": True}, False),
+])
+def test_any_outcome_disagreement_is_logged(caplog, llm_then, llm_stop):
+    text = "If the amount is 5 or more, hold it with no fraud reason, and keep checking the rest."
+
+    with caplog.at_level("WARNING", logger="compiler"):
+        compile_one(text, {"when": ALWAYS_TRUE, "then": llm_then, "stop": llm_stop})
+
+    assert any("disagree" in r.getMessage() for r in caplog.records)
