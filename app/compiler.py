@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from typing import Awaitable, Callable
 
 import httpx
@@ -13,11 +14,21 @@ from app.prompt import SYSTEM_PROMPT
 
 log = logging.getLogger("compiler")
 
-DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
-REASONS = {
-    "ACCOUNT_TAKEOVER", "MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM",
-    "CARD_TESTING", "DORMANT_REACTIVATION", "NONE",
+# The desk's fixed outcome words (rule language, "Outcome words") -> enum value.
+# These maps are also the allowed enums. "it" is part of the decision phrase so a
+# condition like "if all of these hold" is not read as HOLD.
+DECISION_WORDS = {"approve it": "APPROVE", "hold it": "HOLD", "decline it": "DECLINE"}
+REASON_WORDS = {
+    "account takeover": "ACCOUNT_TAKEOVER",
+    "mule activity": "MULE_ACTIVITY",
+    "social engineering scam": "SOCIAL_ENGINEERING_SCAM",
+    "card testing": "CARD_TESTING",
+    "dormant reactivation": "DORMANT_REACTIVATION",
+    "no fraud reason": "NONE",
 }
+STOP_WORDS = {"don't check any further rules": True, "keep checking the rest": False}
+DECISIONS = set(DECISION_WORDS.values())
+REASONS = set(REASON_WORDS.values())
 
 OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
 
@@ -94,21 +105,51 @@ def is_condition(cond) -> bool:
     return depth is not None and depth <= MAX_NESTING
 
 
-def parse_rule(reply: str) -> dict | None:
-    """Turn the LLM reply into {when, then, stop}, or None if it is unusable."""
+# Outcome phrase reader: the outcome words may appear anywhere in the text. Quoted
+# values are removed first so a memo word like "decline" is never read as an outcome.
+QUOTED = re.compile(r'["\u201c][^"\u201d]*["\u201d]')
+FREEZE = re.compile(r"\bfreez(e|es|ing) the account\b")
+
+
+def only_match(words: dict, text: str):
+    """The one value whose phrase occurs in text as whole words; None if none or several."""
+    values = {v for phrase, v in words.items() if re.search(rf"\b{re.escape(phrase)}\b", text)}
+    return values.pop() if len(values) == 1 else None
+
+
+def read_outcome(text: str) -> dict:
+    """decision / reason / freeze / stop read from the rule text; None where not readable."""
+    plain = QUOTED.sub(" ", text).replace("\u2019", "'").lower()
+    return {
+        "decision": only_match(DECISION_WORDS, plain),
+        "reason": only_match(REASON_WORDS, plain),
+        "freeze": FREEZE.search(plain) is not None,  # never unreadable: not said means false
+        "stop": only_match(STOP_WORDS, plain),
+    }
+
+
+def parse_rule(reply: str, text: str) -> dict | None:
+    """Turn the LLM reply into {when, then, stop}, or None if it is unusable.
+    The outcome read from the text wins over the LLM's; a disagreement is logged."""
     try:
         data = json.loads(reply)
     except ValueError:
         return None
     if type(data) is not dict:
         return None
-    when, then, stop = data.get("when"), data.get("then"), data.get("stop")
-    if not is_condition(when) or type(then) is not dict or type(stop) is not bool:
+    when, then = data.get("when"), data.get("then")
+    if not is_condition(when) or type(then) is not dict:
         return None
-    decision, reason = then.get("decision"), then.get("reason")
-    if decision not in DECISIONS or reason not in REASONS:
+    from_llm = {"decision": then.get("decision"), "reason": then.get("reason"),
+                "freeze": then.get("freeze") is True, "stop": data.get("stop")}
+    from_text = read_outcome(text)
+    outcome = {k: from_llm[k] if from_text[k] is None else from_text[k] for k in from_llm}
+    if any(from_text[k] is not None and from_text[k] != from_llm[k] for k in from_llm):
+        log.warning("phrase reader and LLM disagree on %r: text %s, LLM %s", text, from_text, from_llm)
+    decision, reason, stop = outcome["decision"], outcome["reason"], outcome["stop"]
+    if decision not in DECISIONS or reason not in REASONS or type(stop) is not bool:
         return None
-    freeze = then.get("freeze") is True and decision == "DECLINE"
+    freeze = outcome["freeze"] and decision == "DECLINE"
     return {"when": when, "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
 
 
@@ -118,7 +159,7 @@ async def compile_text(text: str, llm: Llm) -> dict | None:
     except Exception:
         log.exception("LLM call failed")
         return None
-    rule = parse_rule(reply)
+    rule = parse_rule(reply, text)
     if rule is None:
         log.warning("unusable LLM reply for rule text %r: %r", text, reply)
     return rule
