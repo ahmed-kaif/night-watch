@@ -1,8 +1,9 @@
 # Facts: resolve one keyword of the rule language for the current event, and
 # build the `facts` object of a money-event response (SPEC section 8).
 # Convention: None means "missing or null".
-from datetime import date, datetime
 from typing import Any
+
+from app.timeutil import days_between, dhaka_date, dhaka_hour, ts_sec
 
 MONEY_OUT = ("TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY")
 
@@ -74,24 +75,6 @@ def get_fact(keyword: str, ctx) -> Any:
                     and past["beneficiary"]["account_id"] == payee["account_id"]):
                 return (ts_sec(evt["ts"]) - ts_sec(past["ts"])) // 60
     return None
-
-
-# Temporary copies of PLAN section 2.1 timeutil.py helpers: replace with
-# `from app.timeutil import ...` once P2's timeutil.py lands. ts is always +06:00.
-def dhaka_hour(ts: str) -> int:
-    return int(ts[11:13])
-
-
-def dhaka_date(ts: str) -> str:
-    return ts[:10]
-
-
-def ts_sec(ts: str) -> int:
-    return int(datetime.fromisoformat(ts).timestamp())
-
-
-def days_between(d1: str, d2: str) -> int:  # d2 - d1, YYYY-MM-DD
-    return (date.fromisoformat(d2) - date.fromisoformat(d1)).days
 
 
 def _event_path(evt: dict, path: str) -> Any:
