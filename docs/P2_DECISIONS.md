@@ -140,3 +140,20 @@ Closed since this file was written:
 - P3's `facts.py` now implements all eight built-in facts, not just
   `counterparty.is_new` (PR #6, `p3/04-facts`).
 - P1's `main.py` now serves `/decide` (PR #8, `kaif/edge`).
+
+## Interfaces P2 now takes from P3's files
+
+- `Ctx` is imported from `app/evaluator.py` (in `Night._make_ctx`), as
+  PLAN 2.4 says. `night.py` no longer keeps a second copy of the dataclass.
+- `explanation` comes from `app/explain.py`. It is not scored, but there is
+  now one implementation instead of two.
+
+## Synthetic night coverage
+
+PLAN 4.5 asks for `tests/nights/*.json` in Night 0's format. Only the shared
+`tests/nights/night0.json` fixture is kept on purpose. The P2 cases (INTERNAL
+credit, HOLD -> LEGIT/FRAUD, verdict on a non-hold, hold capacity, freeze,
+insufficient funds, credit into a frozen account) are asserted directly in
+`tests/test_night.py`, and `tests/test_integration.py` drives Night 0 through
+the whole edge. A second JSON fixture would replay the same assertions through
+`scripts/replay.py` without adding coverage.

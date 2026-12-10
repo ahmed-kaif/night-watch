@@ -10,19 +10,12 @@ per session, in seq order. This module never thinks about ordering,
 duplicates or gaps.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Optional
 
+from .explain import explain
 from .features import compute_feature
 from .timeutil import hour_key
-
-# The plain ACK every non-money event gets.
-ACK: dict[str, Any] = {
-    "decision": "ACK",
-    "reason_codes": ["NONE"],
-    "matched_rules": [],
-    "actions": [],
-}
 
 # Money coming in. Money going out is every other event type with an amount.
 MONEY_IN = ("SALARY_CREDIT", "REMITTANCE_IN")
@@ -216,7 +209,7 @@ class Night:
             "actions": actions,
             "balance_after": acct.available,
             "facts": facts,
-            "explanation": self._explain(decision, reasons, matched, facts),
+            "explanation": explain(decision, reasons, matched, facts),
         }
         return 200, body
 
@@ -258,6 +251,8 @@ class Night:
         }
 
     def _make_ctx(self, evt, balance_before):
+        from .evaluator import Ctx
+
         cache: dict[str, Any] = {}
         # The evaluator gets a snapshot of the history, not the live list, so
         # that it cannot see the event being decided once it is appended.
@@ -272,17 +267,6 @@ class Night:
     async def _compile(self, rules_json):
         compiled = await compile_ruleset(rules_json)
         return compiled
-
-    @staticmethod
-    def _explain(decision, reasons, matched, facts):
-        if matched:
-            head = f"{decision} by {', '.join(matched)} ({', '.join(reasons)})"
-        else:
-            head = f"{decision} ({', '.join(reasons)})"
-        if facts:
-            pairs = ", ".join(f"{k}={v}" for k, v in facts.items())
-            return f"{head}; facts: {pairs}."
-        return f"{head}."
 
 
 async def create_night(start_evt: dict) -> tuple[Night, tuple[int, dict]]:
@@ -303,8 +287,10 @@ async def create_night(start_evt: dict) -> tuple[Night, tuple[int, dict]]:
     return night, (200, ack())
 
 
-# P3 owns these two modules. They are imported here, at call time, so this
-# module can be loaded and tested with a stub before P3's code lands.
+# P3 owns these modules. They are imported here, at call time, so this module
+# can be loaded and tested with a stub before P3's code lands. ``Ctx`` is
+# imported the same way (in ``_make_ctx``) from P3's evaluator, which owns the
+# contract (docs/PLAN.md 2.4).
 async def compile_ruleset(rules_json):
     from .compiler import compile_ruleset as _compile
     return await _compile(rules_json)
@@ -313,13 +299,3 @@ async def compile_ruleset(rules_json):
 def evaluate_ruleset(ruleset, ctx):
     from .evaluator import evaluate_ruleset as _evaluate
     return _evaluate(ruleset, ctx)
-
-
-@dataclass
-class Ctx:
-    """What the evaluator needs to judge one event (docs/PLAN.md 2.4)."""
-    evt: dict
-    history: list[dict]
-    balance_before: int
-    confirmed_fraud: set
-    feature: Any = field(default=None)
