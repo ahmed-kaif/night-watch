@@ -1,6 +1,9 @@
 """End-to-end checks over HTTP, mirroring the integration checklist in
-docs/PLAN.md §6. These cover the edge behaviours that do not depend on the
-rule engine.
+docs/PLAN.md §6.
+
+The rule compiler needs an LLM, so the compiled Night 0 rulesets are
+substituted for the real ones (the same trick tests/test_night0_end_to_end.py
+uses). The edge itself is what these tests are about.
 """
 
 import asyncio
@@ -10,6 +13,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from app import night as night_mod
 from app import sequencer
 from app.main import app
 
@@ -95,10 +99,27 @@ def _clean():
     sequencer.sessions.clear()
 
 
+@pytest.fixture
+def compiled_night0(monkeypatch):
+    """Serve the pre-compiled Night 0 rulesets instead of calling an LLM."""
+    from tests.test_night0_end_to_end import R_1, R_2, evaluate_ruleset
+
+    async def compile_ruleset(rules_json):
+        version = rules_json.get("version")
+        if version == "R-1":
+            return R_1
+        if version == "R-2":
+            return R_2
+        return None
+
+    monkeypatch.setattr(night_mod, "compile_ruleset", compile_ruleset)
+    monkeypatch.setattr(night_mod, "evaluate_ruleset", evaluate_ruleset)
+
+
 # --- checklist 1: night 0 replays -------------------------------------------
 
 
-def test_night0_replay_end_to_end():
+def test_night0_replay_end_to_end(compiled_night0):
     """Every delivery of night 0 is answered 200 with the expected shape.
 
     Only the fields the edge layer owns are checked here. `decision`,
@@ -121,7 +142,7 @@ def test_night0_replay_end_to_end():
             assert body.get(key) == value, f"seq={d['event']['seq']} {key}"
 
 
-def test_night0_non_money_events_ack_exactly():
+def test_night0_non_money_events_ack_exactly(compiled_night0):
     """Every non-money event answers with exactly the plain ACK body."""
     with open("tests/nights/night0.json") as f:
         night = json.load(f)
