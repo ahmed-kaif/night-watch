@@ -18,6 +18,7 @@ import logging
 from dataclasses import dataclass, field
 
 from .canon import canon
+from .validate import TYPE_FIELDS
 
 log = logging.getLogger("sequencer")
 
@@ -68,13 +69,13 @@ def _pump(s: Session) -> None:
     """Advance the session if possible. Never blocks."""
     if s.busy:
         return
-    if s.gap_handle is not None:
-        s.gap_handle.cancel()
-        s.gap_handle = None
     if s.next_seq in s.pending:
+        if s.gap_handle is not None:
+            s.gap_handle.cancel()
+            s.gap_handle = None
         s.busy = True
         asyncio.create_task(_run(s))
-    elif s.pending:
+    elif s.pending and s.gap_handle is None:
         # A hole: wait for the missing seq, up to gap_s.
         loop = asyncio.get_running_loop()
         s.gap_handle = loop.call_later(s.gap_s, _give_up, s)
@@ -262,6 +263,8 @@ async def _start_session(evt: dict) -> Result:
 
 def _check_accounts(night, evt: dict) -> Result | None:
     """UNKNOWN_ACCOUNT for unknown money accounts and INTERNAL payees."""
+    if "account_id" not in TYPE_FIELDS[evt["type"]]:
+        return None
     accounts = getattr(night, "accounts", None)
     if not accounts:
         return None

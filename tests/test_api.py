@@ -384,6 +384,17 @@ def test_unknown_session():
     assert r.json() == {"error": "UNKNOWN_SESSION"}
 
 
+def test_login_ignores_extra_account_id():
+    sid = _sid()
+    assert post(_session_start(sid)).status_code == 200
+    event = _login(session_id=sid)
+    event["account_id"] = "A-UNLISTED"
+
+    response = post(event)
+    assert response.status_code == 200
+    assert response.json() == {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
+
+
 def test_unknown_account():
     sid = _sid()
     post(_session_start(sid))

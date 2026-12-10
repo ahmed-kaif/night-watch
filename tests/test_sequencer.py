@@ -214,6 +214,26 @@ async def test_late_copy_of_given_up_seq_is_stale():
 
 
 @pytest.mark.asyncio
+async def test_later_arrival_preserves_gap_deadline():
+    sid = _sid()
+    await sequencer.submit(_session_start(sid, gap_ms=200))
+    session = sequencer.sessions[sid]
+    third = asyncio.create_task(sequencer.submit(_evt(sid, 3)))
+    await asyncio.sleep(0)
+    first_deadline = session.gap_handle.when()
+
+    fourth = asyncio.create_task(sequencer.submit(_evt(sid, 4)))
+    await asyncio.sleep(0)
+    next_deadline = session.gap_handle.when()
+    results = await asyncio.wait_for(asyncio.gather(third, fourth), timeout=2)
+
+    assert next_deadline == first_deadline
+    assert [status for status, _ in results] == [200, 200]
+    assert [event["seq"] for event in session.night.history] == [1, 3, 4]
+    assert await sequencer.submit(_evt(sid, 2)) == (409, {"error": "STALE_SEQ"})
+
+
+@pytest.mark.asyncio
 async def test_multiple_given_up_slots():
     sid = _sid()
     await sequencer.submit(_session_start(sid, gap_ms=150))
