@@ -1,13 +1,21 @@
 import asyncio
 import json
 import os
+import re
 import time
 
 import pytest
 
 from app import compiler
 from app.compiler import compile_ruleset
+from app.facts import KNOWN
+from app.prompt import SYSTEM_PROMPT
 from tests.night0_brain import ATO_02_COMPILED, ATO_03_COMPILED, R1, R1_COMPILED, R2, R2_COMPILED
+
+
+def test_prompt_names_every_builtin_and_history_feature():
+    keywords = set(re.findall(r"\b[a-z_]+\.[a-z_0-9]+\b", SYSTEM_PROMPT))
+    assert KNOWN <= keywords
 
 
 def fake_llm(answers: dict, delay: float = 0.0):
@@ -110,7 +118,8 @@ def test_compile_does_not_block_the_event_loop():
     assert elapsed < 0.35       # the two rules were translated in parallel
 
 
-# Calls the real LLM. On demand: LLM_API_KEY=... python -m pytest -q -k live
+# Calls the real LLM. On demand: python -m pytest -q -m live
+@pytest.mark.live
 @pytest.mark.skipif(not os.environ.get("LLM_API_KEY"), reason="LLM_API_KEY not set")
 def test_live_llm_compiles_night0_to_published_json():
     assert asyncio.run(compile_ruleset(R1)) == R1_COMPILED
@@ -240,6 +249,20 @@ def test_invalid_condition_fails_the_ruleset(when):
 ])
 def test_valid_condition_compiles(when):
     assert compile_one(APPROVE_TEXT, reply_with(when=when))["when"] == when
+
+
+@pytest.mark.parametrize("value", [True, "null", 0, ["x"]])
+def test_is_missing_value_is_always_null_in_the_compiled_rule(value):
+    """The value of is_missing is ignored, so one rule text always gives one compiled JSON."""
+    when = {"not": {"all": [{"fact": "event.memo", "op": "is_missing", "value": value}]}}
+    assert compile_one(APPROVE_TEXT, reply_with(when=when))["when"] == {
+        "not": {"all": [{"fact": "event.memo", "op": "is_missing", "value": None}]}}
+
+
+def test_is_missing_without_a_value_gets_null():
+    when = {"fact": "event.memo", "op": "is_missing"}
+    assert compile_one(APPROVE_TEXT, reply_with(when=when))["when"] == {
+        "fact": "event.memo", "op": "is_missing", "value": None}
 
 
 @pytest.mark.parametrize("then", [
@@ -462,7 +485,8 @@ def test_cancelled_waiter_does_not_cancel_the_shared_compile():
     assert len(llm.calls) == 1
 
 
-# Calls the real LLM. On demand: LLM_API_KEY=... python -m pytest -q -k live
+# Calls the real LLM. On demand: python -m pytest -q -m live
+@pytest.mark.live
 @pytest.mark.skipif(not os.environ.get("LLM_API_KEY"), reason="LLM_API_KEY not set")
 def test_live_cold_compile_of_six_rules_is_under_six_seconds():
     ruleset = ruleset_of(*((t, True) for t in SIX_TEXTS))

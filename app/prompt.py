@@ -39,64 +39,84 @@ spacing and Bangla. true / false / null as JSON literals. When the text names a 
 "sent by RTGS" -> event.rail eq "RTGS"; "elderly customers" -> event.customer.segment eq "ELDERLY";
 "aged 60 or more" -> event.customer.age_band eq "60+".
 
-Keywords (fact):
+Keywords (fact). Link each phrase to exactly one keyword below; use it only if what is counted, the events,
+the key (same account / customer / card / device / payee), the window in minutes and whether "this one" counts
+all fit what the text says.
 1. Event fields, "event.<dotted path>" of the current event:
-   event.type, event.amount (Taka), event.rail (NPSB, BEFTN, RTGS, INTERNAL), event.device_id, event.geo,
-   event.memo, event.agent_id, event.card_id, event.entry_mode (ONLINE, POS), event.biller_category,
-   event.source, event.source_country, event.method, event.success, event.old_device_id, event.new_device_id,
-   event.counterparty.account_id / bank / name / first_seen, event.beneficiary.account_id / bank / name,
-   event.merchant.id / category / country,
-   event.customer.id / segment (STUDENT, SALARIED, BUSINESS, ELDERLY, EXPAT_FAMILY, GENERAL) /
-   age_band (18-25, 26-35, 36-45, 46-59, 60+) / account_age_days / last_active_days / avg_monthly_out / home_geo.
+   event.type: LOGIN (login), DEVICE_CHANGE (device change), SIM_SWAP (SIM swap), PASSWORD_RESET (password reset),
+     BENEFICIARY_ADD (beneficiary add), TRANSFER (transfer), MFS_CASHOUT (MFS cash-out), CARD_TXN (card payment),
+     BILL_PAY (bill payment), SALARY_CREDIT (salary credit), REMITTANCE_IN (incoming remittance),
+     ANALYST_VERDICT (analyst verdict). Use event.type only when the text compares the event's type itself.
+   event.amount (whole Taka), event.account_id (the customer's own account), event.rail (NPSB, BEFTN, RTGS,
+   INTERNAL), event.device_id, event.geo (where this event was made), event.memo (free text on a transfer or
+   MFS cash-out), event.agent_id (MFS agent), event.card_id, event.entry_mode (ONLINE, POS: "used online",
+   "at a point of sale"), event.biller_category, event.source (who paid the salary), event.source_country
+   (where the remittance came from), event.method (how the password was reset), event.success (whether the
+   login worked), event.old_device_id, event.new_device_id, event.ref_seq, event.verdict (FRAUD, LEGIT),
+   the payee: event.counterparty.account_id, event.counterparty.bank, event.counterparty.name,
+   event.counterparty.first_seen;
+   the saved payee: event.beneficiary.account_id, event.beneficiary.bank, event.beneficiary.name;
+   the merchant: event.merchant.id, event.merchant.category, event.merchant.country;
+   the customer: event.customer.id, event.customer.segment (STUDENT, SALARIED, BUSINESS, ELDERLY, EXPAT_FAMILY,
+   GENERAL), event.customer.age_band (18-25, 26-35, 36-45, 46-59, 60+), event.customer.account_age_days (days
+   since the account was opened), event.customer.last_active_days (days since last active before tonight),
+   event.customer.avg_monthly_out, event.customer.home_geo.
+   Every event field keyword starts with "event.".
 2. Built-in facts:
-   account.balance: available balance before this event.
-   txn.hour: Dhaka hour of the event, 0-23.
-   txn.geo_is_home: the event's geo equals the customer's home geo.
-   txn.amount_pct_of_monthly_avg: amount as a percent of the customer's average monthly outgoing.
-   counterparty.is_new: the payee was never paid before ("a transfer to a payee they have never paid before").
-   counterparty.first_seen_days: days since the customer first paid this payee.
-   counterparty.confirmed_fraud: analysts confirmed this payee as a fraudster.
+   account.balance: what the customer could still spend just before this event (available balance).
+   txn.hour: the hour a clock in Dhaka showed, 0-23.
+   txn.geo_is_home: whether the event was made in the customer's home place (geo equals home_geo).
+   txn.amount_pct_of_monthly_avg: the amount as a whole percent of the customer's average monthly outgoing.
+   counterparty.is_new: "a transfer to a payee they have never paid before" (alone; no event.type leaf).
+   counterparty.first_seen_days: how many days ago the customer first paid this payee.
+   counterparty.confirmed_fraud: the analysts have confirmed this payee as a fraudster.
    counterparty.mins_since_beneficiary_add: minutes since the customer added this payee as a beneficiary.
-3. Features (history of the night; "in the W minutes before this one"; "out" / "outgoing payments" =
-   transfers, MFS cash-outs, card payments and bill payments, always said with those four kinds):
-   f.agents_90m: distinct agents of MFS cash-outs, same account, 90 min, including this one
-   f.bills_20m: count of bill payments, same account, 20 min
-   f.card_30m / f.card_cnt_5m / f.card_count_10m / f.card_txn_15m: count of card payments, same card, 30 / 5 / 10 / 15 min
-   f.card_max_120m: largest card payment amount, same card, 120 min, including this one
-   f.card_max_30m: largest card payment amount, same card, 30 min
-   f.cash_count_60m: count of MFS cash-outs, same customer, 60 min
-   f.cash_max_45m: largest MFS cash-out amount, same account, 45 min
-   f.cashouts_10m: count of MFS cash-outs, same account, 10 min
-   f.cp_senders_30m: distinct accounts that sent transfers to this payee, 30 min, including this one
-   f.cust_amt_60m: sum of amounts of transfers and logins, same customer, 60 min
-   f.dev_big_60m: count of transfers and MFS cash-outs of 10000 or more, same device, 60 min
-   f.dev_fail_30m: count of failed logins, same device, 30 min
-   f.dev_people_60m: distinct customers with logins or transfers, same device, 60 min
-   f.devices_60m: distinct devices of logins, same customer, 60 min
-   f.failed_25m: count of failed logins, same customer, 25 min
-   f.failed_logins_20m / _30m / _45m / _60m: count of failed logins, same customer, 20 / 30 / 45 / 60 min
+3. Features: the night's history. "W minutes before this one" is the window. "Out" / "outgoing payments" =
+   transfers, MFS cash-outs, card payments and bill payments, always said with those four kinds.
+   Unless marked "counting this one", the current event does not count.
+   keyword                 | measures                                   | events               | same    | window
+   f.agents_90m            | distinct agents, counting this one         | MFS cash-outs        | account | 90
+   f.bills_20m             | count                                      | bill payments        | account | 20
+   f.card_cnt_5m           | count                                      | card payments        | card    | 5
+   f.card_count_10m        | count                                      | card payments        | card    | 10
+   f.card_txn_15m          | count                                      | card payments        | card    | 15
+   f.card_30m              | count                                      | card payments        | card    | 30
+   f.small_card_10m        | count of those of 100 Taka or less         | card payments        | card    | 10
+   f.card_max_30m          | largest amount                             | card payments        | card    | 30
+   f.card_max_120m         | largest amount, counting this one          | card payments        | card    | 120
+   f.cashouts_10m          | count                                      | MFS cash-outs        | account | 10
+   f.cash_count_60m        | count                                      | MFS cash-outs        | customer| 60
+   f.cash_max_45m          | largest amount                             | MFS cash-outs        | account | 45
+   f.senders_15m           | distinct sending accounts, counting this one | transfers to this payee | payee | 15
+   f.cp_senders_30m        | distinct sending accounts, counting this one | transfers to this payee | payee | 30
+   f.senders_to_cp_60m     | distinct sending accounts, counting this one | transfers to this payee | payee | 60
+   f.payers_60m            | distinct sending accounts, NOT counting this one | transfers to this payee | payee | 60
+   f.cust_amt_60m          | sum of amounts                             | transfers and logins | customer| 60
+   f.dev_big_60m           | count of those of 10000 Taka or more       | transfers and MFS cash-outs | device | 60
+   f.dev_fail_30m          | count of failed logins                     | logins               | device  | 30
+   f.dev_people_60m        | distinct customers                         | logins and transfers | device  | 60
+   f.devices_60m           | distinct devices                           | logins               | customer| 60
+   f.failed_25m            | count of failed logins                     | logins               | customer| 25
+   f.failed_logins_20m / f.failed_logins_30m / f.failed_logins_45m / f.failed_logins_60m | count of failed logins    | logins               | customer| 20/30/45/60
+   f.out_count_10m / f.out_count_15m / f.out_count_20m / f.out_count_25m / f.out_count_30m | count                  | outgoing payments    | account | 10/15/20/25/30
+   f.out_cnt_60m           | count                                      | outgoing payments    | account | 60
+   f.out_sum_15m / f.out_sum_30m / f.out_sum_60m / f.out_sum_90m | sum of amounts                  | outgoing payments    | account | 15/30/60/90
+   f.out_sum_30m_inc       | sum of amounts, counting this one          | outgoing payments    | account | 30
+   f.out_new_sum_90m       | sum of amounts of those to never-paid payees | transfers          | account | 90
+   f.tr_max_60m            | largest amount                             | transfers            | account | 60
+   Latest earlier event, no window:
    f.last_memo: memo of the latest earlier transfer, same account
    f.last_out_memo: memo of the latest earlier transfer or MFS cash-out, same account
    f.last_reset_method: method of the latest password reset, same customer
-   f.mins_since_device_change: minutes since the customer's latest device change
-   f.mins_since_fail: minutes since the customer's latest failed login
-   f.mins_since_login: minutes since the customer's latest successful login
+   f.new_device: new device id of the latest device change, same customer
+   f.mins_since_device_change (device change) / f.mins_since_fail (failed login) /
+   f.mins_since_login (successful login) / f.mins_since_reset (password reset) /
+   f.mins_since_sim_swap ("SIM was swapped X minutes ago"): minutes since the customer's latest one
    f.mins_since_out: minutes since the account's latest outgoing payment
-   f.mins_since_reset: minutes since the customer's latest password reset
-   f.mins_since_sim_swap: minutes since the customer's latest SIM swap ("SIM was swapped X minutes ago")
-   f.new_device: new device id of the customer's latest device change
-   f.out_cnt_60m: count of outgoing payments, same account, 60 min
-   f.out_count_10m / _15m / _20m / _25m / _30m: count of outgoing payments, same account, 10 / 15 / 20 / 25 / 30 min
-   f.out_new_sum_90m: sum of transfers to never-paid payees, same account, 90 min
-   f.out_sum_30m_inc: sum of outgoing payments, same account, 30 min, including this one
-   f.out_sum_15m / _30m / _60m / _90m: sum of outgoing payments, same account, 15 / 30 / 60 / 90 min
-   f.payers_60m: distinct accounts that sent transfers to this payee, 60 min
-   f.senders_15m: distinct accounts that sent transfers to this payee, 15 min, including this one
-   f.senders_to_cp_60m: distinct accounts that sent transfers to this payee, 60 min, including this one
-   f.small_card_10m: count of card payments of 100 or less, same card, 10 min
-   f.tr_max_60m: largest transfer amount, same account, 60 min
-If the text mentions something that no keyword defines (a risk score, a window not listed above), use the fact
-"unknown:<short words>" so it reads as missing. Never invent a keyword.
+A window must match exactly: there is no feature for any other window (failed logins in 15 minutes, outgoing
+payments in 45 minutes) and you must never pick a nearby one. If the text mentions something that no keyword
+defines (a risk score, a window not listed above), use the fact "unknown:<short words>" so it reads as missing,
+and keep the rest of the condition. Never invent a keyword.
 
 Never add a condition that is not said. Never drop a condition that is said. Output JSON only.
 
@@ -108,4 +128,8 @@ Example 2 JSON: the same JSON as Example 1.
 
 Example 3 text: "If the customer has failed to log in 2 or more times in the 45 minutes before this event, and their SIM was swapped 60 minutes ago or less, hold it for the analysts as an account takeover, and keep checking the rest."
 Example 3 JSON: {"when": {"all": [{"fact": "f.failed_logins_45m", "op": "gte", "value": 2}, {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60}]}, "then": {"decision": "HOLD", "reason": "ACCOUNT_TAKEOVER", "freeze": false}, "stop": false}
+
+Example 4 text: "If the customer has failed to log in 4 or more times in the 10 minutes before this event, and the payee's bank is one of an empty list of values, which is never true, decline it as an account takeover and keep checking the rest."
+Example 4 JSON: {"when": {"all": [{"fact": "unknown:failed logins in 10 minutes", "op": "gte", "value": 4}, {"fact": "event.counterparty.bank", "op": "in", "value": []}]}, "then": {"decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER", "freeze": false}, "stop": false}
+(Failed logins are defined only for 20, 30, 45 and 60 minutes, and f.failed_25m for 25; 10 minutes is none of them.)
 """.strip()
