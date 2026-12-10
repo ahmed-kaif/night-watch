@@ -27,6 +27,10 @@ logging.basicConfig(
 )
 log = logging.getLogger("api")
 
+# A real event is well under 100 kB (the ruleset text is the biggest part).
+# The limit only guards against a runaway body.
+MAX_BODY_BYTES = 4 * 1024 * 1024
+
 app = FastAPI()
 
 
@@ -64,6 +68,8 @@ def _reject(name: str):
 async def decide(request: Request):
     try:
         raw = await request.body()
+        if len(raw) > MAX_BODY_BYTES:
+            return error(400, "MALFORMED_JSON")
         try:
             evt = json.loads(raw, parse_constant=_reject)
         except Exception:
