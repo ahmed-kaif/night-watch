@@ -115,3 +115,77 @@ def test_compile_does_not_block_the_event_loop():
 def test_live_llm_compiles_night0_to_published_json():
     assert asyncio.run(compile_ruleset(R1)) == R1_COMPILED
     assert asyncio.run(compile_ruleset(R2)) == R2_COMPILED
+
+
+# ---- Ticket 05: output validation and the 422 path ----
+
+ALWAYS_TRUE = {"all": []}
+APPROVE_TEXT = "If it matches, approve it with no fraud reason and keep checking the rest."
+
+
+def ruleset_of(*rules: tuple[str, bool]) -> dict:
+    """A ruleset of (text, enabled) rules with ids A, B, ... in that order."""
+    return {
+        "version": "T",
+        "default": {"decision": "APPROVE", "reason": "NONE"},
+        "rules": [{"id": chr(65 + i), "priority": i + 1, "enabled": enabled, "text": text}
+                  for i, (text, enabled) in enumerate(rules)],
+    }
+
+
+def compile_one(text: str, reply) -> dict | None:
+    """Compile a one-rule ruleset whose LLM reply is `reply` (dict -> JSON); return its rule or None."""
+    raw = reply if type(reply) is str else json.dumps(reply)
+    out = asyncio.run(compile_ruleset(ruleset_of((text, True)), llm=fake_llm({text: raw})))
+    return None if out is None else out["rules"][0]
+
+
+def reply_with(when=ALWAYS_TRUE, decision="APPROVE", reason="NONE", freeze=False, stop=False) -> dict:
+    return {"when": when, "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
+
+
+def nest(depth: int) -> dict:
+    """A condition with `depth` groups around one leaf."""
+    cond = {"fact": "event.amount", "op": "gte", "value": 1}
+    for _ in range(depth):
+        cond = {"all": [cond]}
+    return cond
+
+
+@pytest.mark.parametrize("when", [
+    {"fact": "event.amount", "op": "gte", "value": 1.5},
+    {"fact": "event.amount", "op": "gt", "value": "7000"},
+    {"fact": "event.amount", "op": "lt", "value": True},
+    {"fact": "event.amount", "op": "lte", "value": None},
+    {"fact": "event.rail", "op": "in", "value": "RTGS"},
+    {"fact": "event.rail", "op": "not_in", "value": 1},
+    {"fact": "event.memo", "op": "contains_any", "value": "gift"},
+    {"fact": "event.amount", "op": "between", "value": [1, 2]},
+    {"fact": "event.amount", "op": "gte"},
+    {"any": [{"fact": "event.amount", "op": "gte", "value": 1}, {"fact": "event.amount", "op": "gte", "value": 1.0}]},
+    nest(6),
+])
+def test_invalid_condition_fails_the_ruleset(when):
+    assert compile_one(APPROVE_TEXT, reply_with(when=when)) is None
+
+
+@pytest.mark.parametrize("when", [
+    nest(5),
+    {"fact": "event.amount", "op": "gte", "value": -12345678901234},
+    {"fact": "event.rail", "op": "in", "value": []},
+    {"fact": "event.memo", "op": "contains_any", "value": ["", "gift"]},
+    {"fact": "event.memo", "op": "is_missing", "value": None},
+    {"fact": "event.memo", "op": "eq", "value": "7000"},
+    {"not": {"any": []}},
+])
+def test_valid_condition_compiles(when):
+    assert compile_one(APPROVE_TEXT, reply_with(when=when))["when"] == when
+
+
+def test_one_bad_rule_fails_the_whole_ruleset():
+    good = APPROVE_TEXT
+    bad = "If it does not match, hold it as mule activity and keep checking the rest."
+    ruleset = ruleset_of((good, True), (bad, False))
+    llm = fake_llm({good: json.dumps(reply_with()), bad: json.dumps(reply_with(when=nest(7)))})
+
+    assert asyncio.run(compile_ruleset(ruleset, llm=llm)) is None

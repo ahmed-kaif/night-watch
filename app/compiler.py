@@ -48,17 +48,50 @@ async def call_llm(system: str, text: str) -> str:
         return r.json()["choices"][0]["message"]["content"]
 
 
-def is_condition(cond) -> bool:
-    """Structural check only, so a bad tree fails at compile time (422), never at evaluation.
-    Depth and value types are checked by ticket 05's validation."""
+NUMERIC_OPS = {"gt", "gte", "lt", "lte"}
+LIST_OPS = {"in", "not_in", "contains_any"}
+MAX_NESTING = 5  # groups around a leaf; "at most 5 levels of nesting" (rule language 1.1)
+
+
+def group_depth(cond) -> int | None:
+    """Number of all / any / not groups on the deepest path, or None if the tree is malformed.
+    A leaf must use a known op with a value of the right type, so a bad tree fails at
+    compile time (422), never at evaluation."""
     if type(cond) is not dict:
-        return False
+        return None
     if "all" in cond or "any" in cond:
         children = cond["all"] if "all" in cond else cond["any"]
-        return type(children) is list and all(is_condition(c) for c in children)
+        if type(children) is not list:
+            return None
+        depths = []
+        for child in children:
+            d = group_depth(child)
+            if d is None:
+                return None
+            depths.append(d)
+        return 1 + max(depths, default=0)
     if "not" in cond:
-        return is_condition(cond["not"])
-    return type(cond.get("fact")) is str and cond.get("op") in OPS
+        inner = group_depth(cond["not"])
+        return None if inner is None else 1 + inner
+    op = cond.get("op")
+    if type(cond.get("fact")) is not str or op not in OPS:
+        return None
+    if op == "is_missing":
+        return 0
+    if "value" not in cond:
+        return None
+    value = cond["value"]
+    if op in NUMERIC_OPS and type(value) is not int:  # bool is not int here; floats rejected
+        return None
+    if op in LIST_OPS and type(value) is not list:
+        return None
+    return 0
+
+
+def is_condition(cond) -> bool:
+    """A well-formed condition with at most MAX_NESTING groups on any path."""
+    depth = group_depth(cond)
+    return depth is not None and depth <= MAX_NESTING
 
 
 def parse_rule(reply: str) -> dict | None:
