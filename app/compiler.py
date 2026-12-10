@@ -1,7 +1,9 @@
 # Rule compiler: English ruleset -> compiled ruleset (SPEC section 7).
 # One LLM call per rule text, all rules of a ruleset in parallel. Any rule that
 # cannot be compiled fails the whole ruleset (caller answers 422).
+# Results are cached by rule text, and concurrent compiles of one text share one call.
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -34,14 +36,19 @@ OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "i
 
 Llm = Callable[[str, str], Awaitable[str]]
 
+# Hard limit on the LLM work for one rule text, retry included. A call that fails
+# faster than FAST_FAIL_S (connection reset, 5xx) is tried once more within what is
+# left of the limit; a timeout or a slow failure is not.
+LLM_TIMEOUT_S = float(os.environ.get("LLM_TIMEOUT", "6"))
+FAST_FAIL_S = 2.0
+
 
 async def call_llm(system: str, text: str) -> str:
     """One chat completion from an OpenAI-compatible endpoint, configured by environment."""
     if not os.environ.get("LLM_API_KEY"):
         raise RuntimeError("LLM_API_KEY is not set")
     base_url = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    timeout = float(os.environ.get("LLM_TIMEOUT", "6"))
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=LLM_TIMEOUT_S) as client:
         r = await client.post(
             f"{base_url}/chat/completions",
             headers={"Authorization": f"Bearer {os.environ['LLM_API_KEY']}"},
@@ -156,16 +163,67 @@ def parse_rule(reply: str, text: str) -> dict | None:
     return {"when": when, "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
 
 
-async def compile_text(text: str, llm: Llm) -> dict | None:
-    try:
-        reply = await llm(SYSTEM_PROMPT, text)
-    except Exception:
-        log.exception("LLM call failed")
+_cache: dict[str, dict] = {}                # rule text -> compiled {when, then, stop}
+_inflight: dict[str, asyncio.Task] = {}     # rule text -> compile running now
+
+
+def clear_cache() -> None:
+    _cache.clear()
+    _inflight.clear()
+
+
+async def ask_llm(text: str, llm: Llm) -> str | None:
+    """The LLM's reply for one rule text, or None after a timeout or a failed retry."""
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    for attempt in (1, 2):
+        left = start + LLM_TIMEOUT_S - loop.time()
+        try:
+            return await asyncio.wait_for(llm(SYSTEM_PROMPT, text), left)
+        except Exception:  # a timeout lands here at the limit, so it is never retried
+            log.exception("LLM call failed (attempt %d) for rule text %r", attempt, text)
+            if loop.time() - start >= FAST_FAIL_S:
+                return None
+    return None
+
+
+async def compile_uncached(text: str, llm: Llm) -> dict | None:
+    reply = await ask_llm(text, llm)
+    if reply is None:
         return None
     rule = parse_rule(reply, text)
     if rule is None:
         log.warning("unusable LLM reply for rule text %r: %r", text, reply)
     return rule
+
+
+async def compile_shared(text: str, llm: Llm) -> dict | None:
+    """The one compile of a text that concurrent callers share: caches a success, then
+    leaves the in-flight table. Never raises, so no waiter gets a 500."""
+    try:
+        rule = await compile_uncached(text, llm)
+    except Exception:
+        log.exception("compile failed for rule text %r", text)
+        rule = None
+    finally:
+        if _inflight.get(text) is asyncio.current_task():
+            del _inflight[text]
+    if rule is not None:
+        _cache[text] = rule
+    return rule
+
+
+async def compile_text(text: str, llm: Llm) -> dict | None:
+    """Compiled rule body for one text. Cached on success only, so a failure is tried
+    again by the next ruleset that uses the text. Callers get their own copy."""
+    rule = _cache.get(text)
+    if rule is None:
+        task = _inflight.get(text)
+        if task is None or task.get_loop() is not asyncio.get_running_loop():  # stale loop
+            task = _inflight[text] = asyncio.ensure_future(compile_shared(text, llm))
+        # shield: a cancelled request must not cancel the compile other nights wait on
+        rule = await asyncio.shield(task)
+    return None if rule is None else copy.deepcopy(rule)
 
 
 async def compile_ruleset(rules_json: dict, llm: Llm | None = None) -> dict | None:

@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from app import compiler
 from app.compiler import compile_ruleset
 from tests.night0_brain import ATO_02_COMPILED, ATO_03_COMPILED, R1, R1_COMPILED, R2, R2_COMPILED
 
@@ -289,3 +290,186 @@ def test_any_outcome_disagreement_is_logged(caplog, llm_then, llm_stop):
         compile_one(text, {"when": ALWAYS_TRUE, "then": llm_then, "stop": llm_stop})
 
     assert any("disagree" in r.getMessage() for r in caplog.records)
+
+
+# ---- Ticket 06: cache, shared in-flight compiles, timeout and latency ----
+
+
+SIX_TEXTS = [
+    "If the amount is 5 or more, approve it with no fraud reason and keep checking the rest.",
+    "If the amount is 5 or more, hold it for the analysts as mule activity, and don't check any further rules.",
+    "If the rail is RTGS, decline it as a social engineering scam and freeze the account, "
+    "and don't check any further rules.",
+    "If the amount is more than 100000, hold it as card testing and keep checking the rest.",
+    "If the customer's segment is ELDERLY, decline it as a dormant reactivation, and keep checking the rest.",
+    "If the memo contains any of these, ignoring case: \"otp\", \"pin\", then decline it as an account "
+    "takeover and don't check any further rules.",
+]
+
+
+def test_second_compile_of_the_same_text_makes_no_llm_call():
+    llm = fake_llm(NIGHT0_ANSWERS)
+
+    for _ in range(2):
+        assert asyncio.run(compile_ruleset(R1, llm=llm)) == R1_COMPILED
+        assert asyncio.run(compile_ruleset(R2, llm=llm)) == R2_COMPILED
+
+    assert sorted(llm.calls) == sorted(NIGHT0_ANSWERS)  # each text once
+
+
+def test_ten_concurrent_compiles_of_the_same_text_make_one_llm_call():
+    llm = fake_llm(NIGHT0_ANSWERS, delay=0.05)
+
+    async def scenario():
+        return await asyncio.gather(*(compile_ruleset(R2, llm=llm) for _ in range(10)))
+
+    outs = asyncio.run(scenario())
+
+    assert outs == [R2_COMPILED] * 10
+    assert sorted(llm.calls) == sorted(r["text"] for r in R2["rules"])
+
+
+def test_cached_rule_is_not_shared_between_rulesets():
+    llm = fake_llm(NIGHT0_ANSWERS)
+    first = asyncio.run(compile_ruleset(R2, llm=llm))
+    first["rules"][0]["when"]["all"].clear()
+
+    assert asyncio.run(compile_ruleset(R2, llm=llm)) == R2_COMPILED
+
+
+def test_slow_llm_call_times_out_and_is_not_retried(monkeypatch):
+    monkeypatch.setattr(compiler, "LLM_TIMEOUT_S", 0.1)
+    llm = fake_llm(NIGHT0_ANSWERS, delay=1.0)
+    start = time.perf_counter()
+
+    assert asyncio.run(compile_ruleset(R1, llm=llm)) is None
+    assert time.perf_counter() - start < 0.9
+    assert len(llm.calls) == 1
+
+
+def test_fast_failure_is_retried_once():
+    text = R1["rules"][0]["text"]
+    calls = []
+
+    async def flaky(system, t):
+        calls.append(t)
+        if len(calls) == 1:
+            raise RuntimeError("connection reset")
+        return NIGHT0_ANSWERS[t]
+
+    assert asyncio.run(compile_ruleset(R1, llm=flaky)) == R1_COMPILED
+    assert calls == [text, text]
+
+
+def test_second_fast_failure_gives_up():
+    calls = []
+
+    async def broken(system, t):
+        calls.append(t)
+        raise RuntimeError("provider down")
+
+    assert asyncio.run(compile_ruleset(R1, llm=broken)) is None
+    assert len(calls) == 2
+
+
+def test_retry_gets_only_what_is_left_of_the_time_limit(monkeypatch):
+    monkeypatch.setattr(compiler, "LLM_TIMEOUT_S", 0.3)
+    calls = []
+
+    async def fail_then_hang(system, t):
+        calls.append(t)
+        if len(calls) == 1:
+            await asyncio.sleep(0.2)
+            raise RuntimeError("connection reset")
+        await asyncio.sleep(5)
+
+    start = time.perf_counter()
+
+    assert asyncio.run(compile_ruleset(R1, llm=fail_then_hang)) is None
+    assert time.perf_counter() - start < 0.45
+    assert len(calls) == 2
+
+
+def test_unexpected_error_fails_the_ruleset_instead_of_raising(monkeypatch):
+    def boom(reply, text):
+        raise KeyError("bug")
+
+    monkeypatch.setattr(compiler, "parse_rule", boom)
+
+    assert asyncio.run(compile_ruleset(R1, llm=fake_llm(NIGHT0_ANSWERS))) is None
+
+
+def test_compile_left_running_by_a_closed_loop_is_started_again():
+    llm = fake_llm(NIGHT0_ANSWERS, delay=0.05)
+
+    async def abandon():
+        asyncio.ensure_future(compile_ruleset(R1, llm=llm))
+        await asyncio.sleep(0)  # the shared compile is registered, then this loop closes
+
+    asyncio.run(abandon())
+
+    assert asyncio.run(compile_ruleset(R1, llm=llm)) == R1_COMPILED
+
+
+def test_slow_failure_is_not_retried(monkeypatch):
+    monkeypatch.setattr(compiler, "FAST_FAIL_S", 0.05)
+    calls = []
+
+    async def slow_broken(system, t):
+        calls.append(t)
+        await asyncio.sleep(0.1)
+        raise RuntimeError("502 after a while")
+
+    assert asyncio.run(compile_ruleset(R1, llm=slow_broken)) is None
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("first", ["raise", "timeout", "unusable"])
+def test_failed_translation_is_not_cached(monkeypatch, first):
+    monkeypatch.setattr(compiler, "LLM_TIMEOUT_S", 0.1)
+    calls = []
+    failing = True
+
+    async def llm(system, t):
+        calls.append(t)
+        if failing:
+            if first == "raise":
+                raise RuntimeError("provider down")
+            if first == "timeout":
+                await asyncio.sleep(1)
+            return "not json"
+        return NIGHT0_ANSWERS[t]
+
+    assert asyncio.run(compile_ruleset(R1, llm=llm)) is None
+    failing = False
+    before = len(calls)
+
+    assert asyncio.run(compile_ruleset(R1, llm=llm)) == R1_COMPILED
+    assert len(calls) == before + 1
+
+
+def test_cancelled_waiter_does_not_cancel_the_shared_compile():
+    llm = fake_llm(NIGHT0_ANSWERS, delay=0.1)
+
+    async def scenario():
+        first = asyncio.create_task(compile_ruleset(R1, llm=llm))
+        second = asyncio.create_task(compile_ruleset(R1, llm=llm))
+        await asyncio.sleep(0.02)
+        first.cancel()
+        return await second
+
+    assert asyncio.run(scenario()) == R1_COMPILED
+    assert len(llm.calls) == 1
+
+
+# Calls the real LLM. On demand: LLM_API_KEY=... python -m pytest -q -k live
+@pytest.mark.skipif(not os.environ.get("LLM_API_KEY"), reason="LLM_API_KEY not set")
+def test_live_cold_compile_of_six_rules_is_under_six_seconds():
+    ruleset = ruleset_of(*((t, True) for t in SIX_TEXTS))
+    start = time.perf_counter()
+
+    out = asyncio.run(compile_ruleset(ruleset))
+
+    elapsed = time.perf_counter() - start
+    assert out is not None
+    assert elapsed < 6, f"cold compile took {elapsed:.2f} s"
