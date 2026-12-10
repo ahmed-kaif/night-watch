@@ -97,10 +97,10 @@ all fit what the text says.
    f.dev_people_60m        | distinct customers                         | logins and transfers | device  | 60
    f.devices_60m           | distinct devices                           | logins               | customer| 60
    f.failed_25m            | count of failed logins                     | logins               | customer| 25
-   f.failed_logins_20m / _30m / _45m / _60m | count of failed logins    | logins               | customer| 20/30/45/60
-   f.out_count_10m / _15m / _20m / _25m / _30m | count                  | outgoing payments    | account | 10/15/20/25/30
+   f.failed_logins_20m / f.failed_logins_30m / f.failed_logins_45m / f.failed_logins_60m | count of failed logins    | logins               | customer| 20/30/45/60
+   f.out_count_10m / f.out_count_15m / f.out_count_20m / f.out_count_25m / f.out_count_30m | count                  | outgoing payments    | account | 10/15/20/25/30
    f.out_cnt_60m           | count                                      | outgoing payments    | account | 60
-   f.out_sum_15m / _30m / _60m / _90m | sum of amounts                  | outgoing payments    | account | 15/30/60/90
+   f.out_sum_15m / f.out_sum_30m / f.out_sum_60m / f.out_sum_90m | sum of amounts                  | outgoing payments    | account | 15/30/60/90
    f.out_sum_30m_inc       | sum of amounts, counting this one          | outgoing payments    | account | 30
    f.out_new_sum_90m       | sum of amounts of those to never-paid payees | transfers          | account | 90
    f.tr_max_60m            | largest amount                             | transfers            | account | 60
@@ -109,8 +109,9 @@ all fit what the text says.
    f.last_out_memo: memo of the latest earlier transfer or MFS cash-out, same account
    f.last_reset_method: method of the latest password reset, same customer
    f.new_device: new device id of the latest device change, same customer
-   f.mins_since_device_change / _fail (failed login) / _login (successful login) / _reset (password reset) /
-   _sim_swap ("SIM was swapped X minutes ago"): minutes since the customer's latest one
+   f.mins_since_device_change (device change) / f.mins_since_fail (failed login) /
+   f.mins_since_login (successful login) / f.mins_since_reset (password reset) /
+   f.mins_since_sim_swap ("SIM was swapped X minutes ago"): minutes since the customer's latest one
    f.mins_since_out: minutes since the account's latest outgoing payment
 A window must match exactly: there is no feature for any other window (failed logins in 15 minutes, outgoing
 payments in 45 minutes) and you must never pick a nearby one. If the text mentions something that no keyword

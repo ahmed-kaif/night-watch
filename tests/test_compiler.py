@@ -1,13 +1,21 @@
 import asyncio
 import json
 import os
+import re
 import time
 
 import pytest
 
 from app import compiler
 from app.compiler import compile_ruleset
+from app.facts import KNOWN
+from app.prompt import SYSTEM_PROMPT
 from tests.night0_brain import ATO_02_COMPILED, ATO_03_COMPILED, R1, R1_COMPILED, R2, R2_COMPILED
+
+
+def test_prompt_names_every_builtin_and_history_feature():
+    keywords = set(re.findall(r"\b[a-z_]+\.[a-z_0-9]+\b", SYSTEM_PROMPT))
+    assert KNOWN <= keywords
 
 
 def fake_llm(answers: dict, delay: float = 0.0):
