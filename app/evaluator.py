@@ -67,7 +67,10 @@ def eval_cond(cond: dict, ctx: Ctx) -> bool:
         kind = json_type(fact)
         if type(value) is not list or kind in ("array", "object"):
             return False  # rule values are scalar lists: a list or object fact is the wrong type
-        found = any(json_type(el) == kind and el == fact for el in value)
+        same_type = [el for el in value if json_type(el) == kind]
+        if value and not same_type:
+            return False  # fact type matches no element: wrong type, false for in and not_in (SPEC 7)
+        found = fact in same_type
         return found if op == "in" else not found
     if op == "contains_any":
         if json_type(fact) != "string" or type(value) is not list:

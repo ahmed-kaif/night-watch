@@ -55,9 +55,17 @@ def test_neq_is_false_on_wrong_type():
     assert run(leaf("neq", "1"), x=1) is False
 
 
-def test_not_in_with_elements_of_other_types_is_true():
-    # PLAN 5.3 evaluator: not_in = no element of the same JSON type equals the fact.
-    assert run(leaf("not_in", [1, 2]), x="7") is True
+def test_not_in_is_false_when_fact_type_matches_no_element():
+    # SPEC 7: every op except is_missing is false on a wrong-type fact, "including neq and not_in".
+    assert run(leaf("not_in", [1, 2]), x="7") is False
+    assert run(leaf("not_in", ["7000"]), x=7000) is False
+    assert run({"not": leaf("not_in", [1, 2])}, x="7") is True
+
+
+def test_not_in_with_mixed_list_checks_same_type_elements():
+    assert run(leaf("not_in", [1, "a"]), x="b") is True
+    assert run(leaf("not_in", [1, "a"]), x="a") is False
+    assert run(leaf("not_in", [1, "a"]), x=True) is False
 
 
 def test_eq_neq_same_type():
@@ -114,7 +122,7 @@ def test_in_element_of_another_type_never_matches():
     assert run(leaf("in", [1, "x"]), x=True) is False
     assert run(leaf("in", [True]), x=1) is False
     assert run(leaf("in", ["7000"]), x=7000) is False
-    assert run(leaf("not_in", [1]), x=True) is True  # boolean fact, number element: no match
+    assert run(leaf("not_in", [1]), x=True) is False  # boolean fact, number list: wrong type
 
 
 @pytest.mark.parametrize("fact", [[1], {"a": 1}])
