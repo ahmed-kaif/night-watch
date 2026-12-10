@@ -268,6 +268,31 @@ async def test_random_order_and_duplicates_keep_history_sorted():
     assert history[0] == 1
 
 
+@pytest.mark.asyncio
+async def test_pipeline_may_annotate_the_event():
+    """The pipeline is free to add keys to the event it receives.
+
+    Those annotations must not change how a later copy of the same delivery
+    is recognised, so the duplicate still gets the stored response.
+    """
+    sid = _sid()
+    await sequencer.submit(_session_start(sid))
+    night = sequencer.sessions[sid].night
+    original = night.process
+
+    async def annotating(evt):
+        evt["_t"] = 12345  # e.g. a cached timestamp
+        return await original(evt)
+
+    night.process = annotating
+
+    evt = _evt(sid, 2)
+    first = await sequencer.submit(dict(evt))
+    second = await sequencer.submit(dict(evt))
+    assert first == second
+    assert first[0] == 200
+
+
 # --- isolation --------------------------------------------------------------
 
 

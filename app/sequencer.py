@@ -13,6 +13,7 @@ One `Session` per `session_id`; sessions never share state.
 """
 
 import asyncio
+import copy
 import logging
 from dataclasses import dataclass, field
 
@@ -126,6 +127,17 @@ def _gap_seconds(evt: dict) -> float:
     return 1.5
 
 
+def _snapshot(evt: dict) -> dict:
+    """A deep-enough copy of an event for duplicate comparison.
+
+    The pipeline is free to annotate the event it receives (a cached
+    timestamp, for example). Those annotations must not change how a later
+    copy of the same delivery is recognised, so the canon is computed from
+    a snapshot taken before the event is handed over.
+    """
+    return copy.deepcopy(evt)
+
+
 def _give_up(s: Session) -> None:
     """The gap timer fired: skip the missing slot(s) and continue."""
     s.gap_handle = None
@@ -168,7 +180,10 @@ async def submit(evt: dict) -> Result:
     if bad is not None:
         return bad
 
-    c = canon(evt)
+    # The canon is taken from a snapshot, so a later mutation of the event
+    # by the pipeline cannot change how duplicates are recognised.
+    snapshot = _snapshot(evt)
+    c = canon(snapshot)
 
     if seq in s.stored:
         prev_c, prev_result = s.stored[seq]
@@ -197,7 +212,7 @@ async def _start_session(evt: dict) -> Result:
     """Handle seq 1. The session must exist before any await."""
     sid = evt["session_id"]
     seq = evt["seq"]
-    c = canon(evt)
+    c = canon(_snapshot(evt))
 
     s = sessions.get(sid)
     if s is not None:
