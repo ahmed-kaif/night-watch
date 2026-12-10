@@ -126,7 +126,7 @@ class Night:
                 # LEGIT: the reservation becomes the final debit. The balance
                 # was already reduced when the hold was taken.
                 hold.open = False
-                if hold.internal_to:
+                if hold.internal_to and hold.internal_to in self.accounts:
                     self.accounts[hold.internal_to].available += hold.amount
 
         # A FRAUD verdict on a transfer marks its payee as a fraudster for
@@ -201,12 +201,13 @@ class Night:
 
         if decision == "APPROVE":
             acct.available -= amount
-            if internal_to:
+            if internal_to and internal_to in self.accounts:
                 self.accounts[internal_to].available += amount
         elif decision == "HOLD":
             acct.available -= amount
             self.holds[evt["seq"]] = Hold(
-                evt["account_id"], amount, True, internal_to)
+                evt["account_id"], amount, True,
+                internal_to if internal_to in self.accounts else None)
 
         body = {
             "decision": decision,
