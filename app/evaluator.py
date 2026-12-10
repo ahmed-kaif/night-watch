@@ -1,4 +1,5 @@
 # Evaluator: run a compiled ruleset against one money-out event (SPEC section 7).
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -62,7 +63,22 @@ def eval_cond(cond: dict, ctx: Ctx) -> bool:
         if op == "lt":
             return fact < value
         return fact <= value
+    if op in ("in", "not_in"):
+        kind = json_type(fact)
+        if type(value) is not list or kind in ("array", "object"):
+            return False  # rule values are scalar lists: a list or object fact is the wrong type
+        found = any(json_type(el) == kind and el == fact for el in value)
+        return found if op == "in" else not found
+    if op == "contains_any":
+        if json_type(fact) != "string" or type(value) is not list:
+            return False
+        text = _nfc_lower(fact)
+        return any(json_type(el) == "string" and _nfc_lower(el) in text for el in value)
     return False
+
+
+def _nfc_lower(s: str) -> str:
+    return unicodedata.normalize("NFC", s).lower()
 
 
 def evaluate_ruleset(ruleset: dict, ctx: Ctx) -> dict:
