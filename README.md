@@ -105,6 +105,8 @@ curl https://<url>/health
 python scripts/replay.py tests/nights/night0.json https://<url>
 ```
 
+See [docs/DEPLOY.md](docs/DEPLOY.md) for the full checklist.
+
 ## AI tools used
 
 - **Claude Code (Anthropic Claude Code CLI)** — implementation of the edge

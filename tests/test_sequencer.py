@@ -238,6 +238,36 @@ async def test_concurrent_duplicate_shares_one_answer():
     assert a == b
 
 
+@pytest.mark.asyncio
+async def test_many_concurrent_duplicates_share_one_answer():
+    sid = _sid()
+    await sequencer.submit(_session_start(sid))
+    evt = _evt(sid, 2)
+    rs = await asyncio.gather(*(sequencer.submit(dict(evt)) for _ in range(10)))
+    assert len({str(r) for r in rs}) == 1
+
+
+@pytest.mark.asyncio
+async def test_random_order_and_duplicates_keep_history_sorted():
+    """A shuffled, duplicated burst is processed exactly once, in seq order."""
+    import random
+
+    sid = _sid()
+    await sequencer.submit(_session_start(sid, gap_ms=400))
+    seqs = list(range(2, 30))
+    random.shuffle(seqs)
+    tasks = []
+    for sq in seqs:
+        for _ in range(random.randint(1, 3)):
+            tasks.append(sequencer.submit(_evt(sid, sq)))
+    rs = await asyncio.gather(*tasks, return_exceptions=True)
+    assert not [r for r in rs if isinstance(r, Exception)]
+    history = [e["seq"] for e in sequencer.sessions[sid].night.history]
+    assert history == sorted(history)
+    assert len(history) == len(set(history))
+    assert history[0] == 1
+
+
 # --- isolation --------------------------------------------------------------
 
 
