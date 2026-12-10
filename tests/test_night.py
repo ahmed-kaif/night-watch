@@ -682,3 +682,111 @@ async def test_features_see_earlier_events_only(stub):
     assert ctx.feature("f.cashouts_10m") == 1
     # The history the evaluator was given holds only earlier events.
     assert [e["seq"] for e in ctx.history] == [1, 2]
+
+
+# --------------------------------------------------------------------------
+# Edge cases around the verdict and the ruleset
+# --------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_verdict_on_a_future_seq_has_no_money_effect(stub):
+    n, _ = await create_night(start_event())
+    status, body = await n.process(verdict(2, 50, "FRAUD"))
+    assert status == 200
+    assert body["decision"] == "ACK"
+    assert n.accounts["A-1"].available == 100000
+
+
+@pytest.mark.asyncio
+async def test_verdict_on_a_non_money_event_has_no_money_effect(stub):
+    n, _ = await create_night(start_event())
+    await n.process({
+        "session_id": "S-1", "seq": 2,
+        "received_at": "2026-12-10T23:00:00+06:00",
+        "ts": "2026-12-10T23:00:00+06:00", "type": "LOGIN",
+        "customer": cust(), "device_id": "D-1", "geo": "Dhaka",
+        "success": True,
+    })
+    await n.process(verdict(3, 2, "FRAUD"))
+    # A LOGIN is not a transfer, so no payee is marked.
+    assert n.confirmed_fraud == set()
+    assert n.accounts["A-1"].available == 100000
+
+
+@pytest.mark.asyncio
+async def test_a_second_hold_of_the_same_account_is_a_separate_hold(stub):
+    compiler, evaluator = stub
+    evaluator.rules = [make_ctx(decision="HOLD", reason="ACCOUNT_TAKEOVER",
+                                cond={"fact": "event.amount", "op": "gte",
+                                      "value": 10000})]
+    n, _ = await create_night(start_event(capacity=5))
+    await n.process(transfer(2, 10000))
+    await n.process(transfer(3, 20000))
+    assert set(n.holds) == {2, 3}
+    assert n.holds[2].amount == 10000
+    assert n.holds[3].amount == 20000
+    assert n.accounts["A-1"].available == 70000
+
+
+@pytest.mark.asyncio
+async def test_two_accounts_hold_independently(stub):
+    compiler, evaluator = stub
+    evaluator.rules = [make_ctx(decision="HOLD", reason="ACCOUNT_TAKEOVER",
+                                cond={"fact": "event.amount", "op": "gte",
+                                      "value": 10000})]
+    n, _ = await create_night(start_event(capacity=5))
+    await n.process(transfer(2, 10000, acct="A-1"))
+    await n.process(transfer(3, 10000, acct="A-2", cp="X-2"))
+    assert n.accounts["A-1"].available == 90000
+    assert n.accounts["A-2"].available == 40000
+    # A verdict on one hold leaves the other open.
+    await n.process(verdict(4, 2, "FRAUD"))
+    assert n.holds[2].open is False
+    assert n.holds[3].open is True
+
+
+@pytest.mark.asyncio
+async def test_a_freeze_only_affects_its_own_account(stub):
+    compiler, evaluator = stub
+    evaluator.rules = [make_ctx(decision="DECLINE", reason="ACCOUNT_TAKEOVER",
+                                freeze=True,
+                                cond={"fact": "event.amount", "op": "gte",
+                                      "value": 10000})]
+    n, _ = await create_night(start_event())
+    await n.process(transfer(2, 15000, acct="A-1"))
+    assert n.accounts["A-1"].frozen is True
+    assert n.accounts["A-2"].frozen is False
+    # The other account still works.
+    _, body = await n.process(transfer(3, 15000, acct="A-2", cp="X-2"))
+    assert body["decision"] == "DECLINE"
+    assert body["actions"] == [{"type": "FREEZE", "account_id": "A-2"}]
+
+
+@pytest.mark.asyncio
+async def test_a_hold_is_not_a_freeze(stub):
+    compiler, evaluator = stub
+    evaluator.rules = [make_ctx(decision="HOLD", reason="ACCOUNT_TAKEOVER",
+                                cond={"fact": "event.amount", "op": "gte",
+                                      "value": 10000})]
+    n, _ = await create_night(start_event())
+    await n.process(transfer(2, 15000))
+    assert n.accounts["A-1"].frozen is False
+    # A held event does not freeze anything.
+    _, body = await n.process(transfer(3, 15000))
+    assert body["decision"] == "HOLD"
+    assert body["actions"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_amount_is_a_whole_positive_integer(stub):
+    n, _ = await create_night(start_event())
+    _, body = await n.process(transfer(2, 1))
+    assert body["balance_after"] == 99999
+
+
+@pytest.mark.asyncio
+async def test_the_balance_is_available_not_the_opening_balance(stub):
+    n, _ = await create_night(start_event())
+    await n.process(salary(2, 5000))
+    _, body = await n.process(transfer(3, 1000))
+    assert body["balance_after"] == 104000
