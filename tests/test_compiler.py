@@ -222,14 +222,14 @@ def nest(depth: int) -> dict:
     {"fact": "event.amount", "op": "between", "value": [1, 2]},
     {"fact": "event.amount", "op": "gte"},
     {"any": [{"fact": "event.amount", "op": "gte", "value": 1}, {"fact": "event.amount", "op": "gte", "value": 1.0}]},
-    nest(6),
+    nest(7),
 ])
 def test_invalid_condition_fails_the_ruleset(when):
     assert compile_one(APPROVE_TEXT, reply_with(when=when)) is None
 
 
 @pytest.mark.parametrize("when", [
-    nest(5),
+    nest(6),
     {"fact": "event.amount", "op": "gte", "value": -12345678901234},
     {"fact": "event.rail", "op": "in", "value": []},
     {"fact": "event.memo", "op": "contains_any", "value": ["", "gift"]},

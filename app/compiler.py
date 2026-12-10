@@ -61,7 +61,10 @@ async def call_llm(system: str, text: str) -> str:
 
 NUMERIC_OPS = {"gt", "gte", "lt", "lte"}
 LIST_OPS = {"in", "not_in", "contains_any"}
-MAX_NESTING = 5  # groups around a leaf; "at most 5 levels of nesting" (rule language 1.1)
+# Groups around a leaf. The rule language allows "at most 5 levels of nesting" (1.1)
+# without saying whether "not" or the leaf counts, so allow one more: wrongly rejecting
+# a legal rule costs a 422 and the whole ruleset, a deeper tree costs nothing.
+MAX_NESTING = 6
 
 
 def group_depth(cond) -> int | None:
