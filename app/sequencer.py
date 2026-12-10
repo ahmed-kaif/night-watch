@@ -94,15 +94,9 @@ async def _run(s: Session) -> None:
             if not fut.done():
                 fut.set_result(result)
             s.next_seq += 1
-            if s.next_seq == len(s.stored) + 1 and _is_session_end(s):
-                pass
     finally:
         s.busy = False
         _pump(s)
-
-
-def _is_session_end(s: Session) -> bool:
-    return s.ended
 
 
 async def _process(s: Session, evt: dict) -> Result:
@@ -183,7 +177,7 @@ async def submit(evt: dict) -> Result:
         return err(409, "PAYLOAD_MISMATCH")
 
     if seq in s.pending:
-        prev_c, _evt, fut = s.pending[seq]
+        _evt, prev_c, fut = s.pending[seq]
         if prev_c == c:
             return await asyncio.shield(fut)
         return err(409, "PAYLOAD_MISMATCH")
@@ -213,7 +207,7 @@ async def _start_session(evt: dict) -> Result:
                 return prev_result
             return err(409, "PAYLOAD_MISMATCH")
         if seq in s.pending:
-            prev_c, _evt, fut = s.pending[seq]
+            _evt, prev_c, fut = s.pending[seq]
             if prev_c == c:
                 return await asyncio.shield(fut)
             return err(409, "PAYLOAD_MISMATCH")
