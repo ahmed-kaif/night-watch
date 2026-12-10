@@ -1,0 +1,105 @@
+# Rule compiler: English ruleset -> compiled ruleset (SPEC section 7).
+# One LLM call per rule text, all rules of a ruleset in parallel. Any rule that
+# cannot be compiled fails the whole ruleset (caller answers 422).
+import asyncio
+import json
+import logging
+import os
+from typing import Awaitable, Callable
+
+import httpx
+
+from app.prompt import SYSTEM_PROMPT
+
+log = logging.getLogger("compiler")
+
+DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
+REASONS = {
+    "ACCOUNT_TAKEOVER", "MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM",
+    "CARD_TESTING", "DORMANT_REACTIVATION", "NONE",
+}
+
+OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
+
+Llm = Callable[[str, str], Awaitable[str]]
+
+
+async def call_llm(system: str, text: str) -> str:
+    """One chat completion from an OpenAI-compatible endpoint, configured by environment."""
+    if not os.environ.get("LLM_API_KEY"):
+        raise RuntimeError("LLM_API_KEY is not set")
+    base_url = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    timeout = float(os.environ.get("LLM_TIMEOUT", "6"))
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.post(
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {os.environ['LLM_API_KEY']}"},
+            json={
+                "model": os.environ.get("LLM_MODEL", "gpt-4.1-mini"),
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": text},
+                ],
+            },
+        )
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"]
+
+
+def is_condition(cond) -> bool:
+    """Structural check only, so a bad tree fails at compile time (422), never at evaluation.
+    Depth and value types are checked by ticket 05's validation."""
+    if type(cond) is not dict:
+        return False
+    if "all" in cond or "any" in cond:
+        children = cond["all"] if "all" in cond else cond["any"]
+        return type(children) is list and all(is_condition(c) for c in children)
+    if "not" in cond:
+        return is_condition(cond["not"])
+    return type(cond.get("fact")) is str and cond.get("op") in OPS
+
+
+def parse_rule(reply: str) -> dict | None:
+    """Turn the LLM reply into {when, then, stop}, or None if it is unusable."""
+    try:
+        data = json.loads(reply)
+    except ValueError:
+        return None
+    if type(data) is not dict:
+        return None
+    when, then, stop = data.get("when"), data.get("then"), data.get("stop")
+    if not is_condition(when) or type(then) is not dict or type(stop) is not bool:
+        return None
+    decision, reason = then.get("decision"), then.get("reason")
+    if decision not in DECISIONS or reason not in REASONS:
+        return None
+    freeze = then.get("freeze") is True and decision == "DECLINE"
+    return {"when": when, "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
+
+
+async def compile_text(text: str, llm: Llm) -> dict | None:
+    try:
+        reply = await llm(SYSTEM_PROMPT, text)
+    except Exception:
+        log.exception("LLM call failed")
+        return None
+    rule = parse_rule(reply)
+    if rule is None:
+        log.warning("unusable LLM reply for rule text %r: %r", text, reply)
+    return rule
+
+
+async def compile_ruleset(rules_json: dict, llm: Llm | None = None) -> dict | None:
+    """Compiled ruleset {"default", "rules"} sorted by (priority, id), or None on failure."""
+    llm = llm or call_llm
+    rules = rules_json["rules"]
+    bodies = await asyncio.gather(*(compile_text(r["text"], llm) for r in rules))
+    compiled = []
+    for r, body in zip(rules, bodies):
+        if body is None:
+            return None
+        compiled.append({"id": r["id"], "priority": r["priority"], "enabled": r["enabled"], **body})
+    compiled.sort(key=lambda r: (r["priority"], r["id"]))  # str compare = codepoint order
+    return {"default": rules_json["default"], "rules": compiled}
