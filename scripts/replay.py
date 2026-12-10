@@ -38,17 +38,20 @@ def rewrite_session(night: dict) -> dict:
 
 
 def waves(night: dict) -> list[list[dict]]:
-    """Group deliveries into sequential groups.
+    """Group deliveries into send groups.
 
-    Consecutive deliveries with the same non-empty `wave` that is not
-    "seq" form one concurrent group.
+    Only an out-of-order wave is sent concurrently. Everything else is
+    sent one at a time, each awaited before the next, so the session is
+    built up in order.
     """
     groups: list[list[dict]] = []
     current: list[dict] = []
     current_key: object = None
     for d in night.get("deliveries") or []:
-        wave = d.get("wave")
-        key = ("ooo", d.get("block")) if wave == "ooo" else ("seq",)
+        if d.get("wave") == "ooo":
+            key = ("ooo", d.get("block"))
+        else:
+            key = ("seq", d.get("event", {}).get("seq"))
         if key != current_key:
             if current:
                 groups.append(current)
@@ -61,11 +64,14 @@ def waves(night: dict) -> list[list[dict]]:
 
 
 async def send_group(client: httpx.AsyncClient, base: str, group: list[dict]) -> list[dict]:
-    """Send one group. Concurrent groups use asyncio.gather."""
-    if len(group) == 1:
-        d = group[0]
-        r = await client.post(f"{base}/decide", json=d["event"])
-        return [{"delivery": d, "status": r.status_code, "body": _safe_json(r)}]
+    """Send one group. Out-of-order waves go out concurrently."""
+    if len(group) == 1 or group[0].get("wave") != "ooo":
+        # Sequential: send and await each one before the next.
+        out = []
+        for d in group:
+            r = await client.post(f"{base}/decide", json=d["event"])
+            out.append({"delivery": d, "status": r.status_code, "body": _safe_json(r)})
+        return out
 
     async def one(d):
         await asyncio.sleep(random.uniform(0, 0.1))
