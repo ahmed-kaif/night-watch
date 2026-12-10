@@ -1,5 +1,5 @@
 # Load the repo's .env (if any) into the environment for tests, so the live LLM
-# test can run with `python -m pytest -q -k live`. Real environment variables win.
+# test can run with `python -m pytest -q -m live`. Real environment variables win.
 import os
 from pathlib import Path
 

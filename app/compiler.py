@@ -115,6 +115,17 @@ def is_condition(cond) -> bool:
     return depth is not None and depth <= MAX_NESTING
 
 
+def with_null_is_missing(cond):
+    """The condition with every is_missing value set to null. The value is ignored
+    (rule language 1.4), so this keeps one text = one compiled JSON. Input must be valid."""
+    for group in ("all", "any"):
+        if group in cond:
+            return {group: [with_null_is_missing(c) for c in cond[group]]}
+    if "not" in cond:
+        return {"not": with_null_is_missing(cond["not"])}
+    return {**cond, "value": None} if cond["op"] == "is_missing" else cond
+
+
 # Outcome phrase reader: the outcome words may appear anywhere in the text. Quoted
 # values are removed first so a memo word like "decline" is never read as an outcome.
 QUOTED = re.compile(r'["\u201c][^"\u201d]*["\u201d]')
@@ -160,7 +171,7 @@ def parse_rule(reply: str, text: str) -> dict | None:
     if decision not in DECISIONS or reason not in REASONS or type(stop) is not bool:
         return None
     freeze = outcome["freeze"] and decision == "DECLINE"
-    return {"when": when, "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
+    return {"when": with_null_is_missing(when), "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
 
 
 _cache: dict[str, dict] = {}                # rule text -> compiled {when, then, stop}
